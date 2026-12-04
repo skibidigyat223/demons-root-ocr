@@ -1,0 +1,274 @@
+
+#!/usr/bin/env bash
+
+OUT="$HOME/Documents/live_ocr.txt"
+STATE="${XDG_RUNTIME_DIR:-/tmp}/ocr-live-$UID"
+PIDFILE="$STATE/pid"
+
+WINDOW_NAME="Demons Roots"
+CROP="1380x130+280+875"
+
+THRESHOLD="0.88"
+STABLE_THRESHOLD="0.94"
+STABLE_REQUIRED=3
+
+CURRENT="$STATE/current.txt"
+QUEUE="$STATE/queue"
+LOCK="$STATE/lock"
+
+mkdir -p "$HOME/Documents" "$STATE" "$QUEUE"
+
+# ==========================================
+# AMBIL DIALOG BERIKUTNYA
+# ==========================================
+
+if [[ "${1:-}" == "--next" ]]; then
+    exec 9>"$LOCK"
+    flock 9
+
+    shopt -s nullglob
+    ITEMS=("$QUEUE"/*)
+
+    if [[ ${#ITEMS[@]} -gt 0 ]]; then
+        mv -- "${ITEMS[0]}" "$CURRENT"
+        wl-copy < "$CURRENT"
+        notify-send "Live OCR" "Next dialogue ready"
+    else
+        notify-send "Live OCR" "Queue empty"
+    fi
+
+    flock -u 9
+    exit 0
+fi
+
+# ==========================================
+# WORKER MODE
+# ==========================================
+
+if [[ "${1:-}" == "--worker" ]]; then
+
+    WORKER_PID=$$
+    RAW="$STATE/capture.xwd"
+    PRE="$STATE/preprocessed.png"
+
+    HISTORY=()
+
+    CANDIDATE=""
+    STABLE_COUNT=0
+
+    cleanup() {
+        rm -f "$RAW" "$PRE"
+
+        if [[ "$(cat "$PIDFILE" 2>/dev/null)" == "$WORKER_PID" ]]; then
+            rm -f "$PIDFILE"
+        fi
+
+        notify-send "Live OCR" "Stopped" 2>/dev/null
+        exit 0
+    }
+
+    trap cleanup TERM INT
+
+    # ======================================
+    # NORMALISASI TEKS
+    # ======================================
+
+    normalize_text() {
+        python3 - "$1" <<'PY'
+import sys
+import re
+
+text = sys.argv[1].lower()
+text = re.sub(r'[^a-z0-9]+', ' ', text)
+print(' '.join(text.split()))
+PY
+    }
+
+    # ======================================
+    # CEK STABILITAS
+    # ======================================
+
+    is_stable() {
+        python3 - "$STABLE_THRESHOLD" "$1" "$2" <<'PY'
+import sys
+from difflib import SequenceMatcher
+
+threshold = float(sys.argv[1])
+a = sys.argv[2]
+b = sys.argv[3]
+
+if not a or not b:
+    sys.exit(1)
+
+similarity = SequenceMatcher(None, a, b).ratio()
+
+sys.exit(0 if similarity >= threshold else 1)
+PY
+    }
+
+    # ======================================
+    # FILTER NOISE DAN DUPLIKASI
+    # ======================================
+
+    is_duplicate() {
+        python3 - "$THRESHOLD" "$1" "${HISTORY[@]}" <<'PY'
+import sys
+import re
+from difflib import SequenceMatcher
+
+threshold = float(sys.argv[1])
+
+def normalize(text):
+    text = text.lower()
+    text = re.sub(r'[^a-z0-9]+', ' ', text)
+    return ' '.join(text.split())
+
+current = normalize(sys.argv[2])
+
+letters = sum(c.isalpha() for c in current)
+total = sum(not c.isspace() for c in current)
+
+if letters < 3 or total == 0:
+    sys.exit(2)
+
+if letters / total < 0.70:
+    sys.exit(2)
+
+for previous in sys.argv[3:]:
+    previous = normalize(previous)
+
+    if not previous:
+        continue
+
+    similarity = SequenceMatcher(
+        None, current, previous
+    ).ratio()
+
+    if similarity >= threshold:
+        sys.exit(0)
+
+sys.exit(1)
+PY
+    }
+
+    # ======================================
+    # MAIN OCR LOOP
+    # ======================================
+
+    while true; do
+
+        # Cari Window ID terbaru secara otomatis
+        WINDOW_ID=$(xdotool search --name "$WINDOW_NAME" 2>/dev/null | head -n 1)
+
+        if [[ -n "$WINDOW_ID" ]] && \
+           xwd -silent -id "$WINDOW_ID" -out "$RAW" 2>/dev/null; then
+
+            if magick "$RAW" \
+                -crop "$CROP" +repage \
+                -resize 500% \
+                -colorspace Gray \
+                -contrast-stretch 1%x1% \
+                -threshold 65% \
+                "$PRE" 2>/dev/null; then
+
+                TEXT=$(tesseract "$PRE" stdout --psm 6 -l eng 2>/dev/null)
+
+                if [[ -n "$TEXT" ]]; then
+
+                    NORMALIZED=$(normalize_text "$TEXT")
+
+                    if [[ -n "$NORMALIZED" ]]; then
+
+                        if [[ -n "$CANDIDATE" ]] && \
+                           is_stable "$NORMALIZED" "$CANDIDATE"; then
+
+                            ((STABLE_COUNT++))
+
+                        else
+                            CANDIDATE="$NORMALIZED"
+                            STABLE_COUNT=1
+                        fi
+
+                        if [[ "$STABLE_COUNT" -ge "$STABLE_REQUIRED" ]]; then
+
+                            is_duplicate "$TEXT"
+                            RESULT=$?
+
+                            if [[ "$RESULT" -eq 1 ]]; then
+
+                                {
+                                    printf '\n[%s]\n' "$(date '+%H:%M:%S')"
+                                    printf '%s\n' "$TEXT"
+                                } >> "$OUT"
+
+                                exec 9>"$LOCK"
+                                flock 9
+
+                                if [[ ! -f "$CURRENT" ]]; then
+
+                                    printf '%s\n' "$TEXT" > "$CURRENT"
+                                    wl-copy < "$CURRENT"
+
+                                    notify-send "Live OCR" "Dialogue ready"
+
+                                else
+
+                                    QUEUE_FILE="$QUEUE/$(date +%s%N)-$$"
+
+                                    printf '%s\n' "$TEXT" > "$QUEUE_FILE"
+
+                                    notify-send "Live OCR" "Dialogue queued"
+
+                                fi
+
+                                flock -u 9
+
+                                HISTORY+=("$TEXT")
+
+                                if [[ ${#HISTORY[@]} -gt 8 ]]; then
+                                    HISTORY=("${HISTORY[@]: -8}")
+                                fi
+                            fi
+                        fi
+                    else
+                        CANDIDATE=""
+                        STABLE_COUNT=0
+                    fi
+                else
+                    CANDIDATE=""
+                    STABLE_COUNT=0
+                fi
+            fi
+        else
+            CANDIDATE=""
+            STABLE_COUNT=0
+        fi
+
+        sleep 1
+    done
+fi
+
+# ==========================================
+# TOGGLE START / STOP
+# ==========================================
+
+if [[ -f "$PIDFILE" ]]; then
+
+    PID=$(cat "$PIDFILE")
+
+    if kill -0 "$PID" 2>/dev/null; then
+        kill -TERM "$PID"
+        exit 0
+    else
+        rm -f "$PIDFILE"
+    fi
+fi
+
+notify-send "Live OCR" "Starting..." 2>/dev/null
+
+nohup "$0" --worker >/dev/null 2>&1 &
+
+WORKER_PID=$!
+echo "$WORKER_PID" > "$PIDFILE"
+
+notify-send "Live OCR" "Started!" 2>/dev/null
