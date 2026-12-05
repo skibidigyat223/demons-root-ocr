@@ -164,12 +164,12 @@ wl-copy --clear
 - Short or noisy OCR results may be filtered out.
 - OCR accuracy depends on image quality and text visibility.
 - The clipboard queue and history are stored locally.
-
+- 
 ## Demo
 
-<!-- Add demo video here -->
+https://github.com/user-attachments/assets/7121e3fb-2ae9-4b63-8ad7-52ca7dbf953e
 
-<!-- Demo GIF or screenshot can also be added here -->
+*Note: The OCR may occasionally produce imperfect punctuation or minor character recognition errors, but the overall sentence recognition is generally good and readable.*
 
 ## License
 
