@@ -2,18 +2,21 @@
 
 A background dialogue OCR tool with a clipboard queue for **Demons Roots** on Linux.
 
-Built for Hyprland and XWayland. It captures dialogue directly from the game window, extracts text using Tesseract OCR, and manages detected dialogue through a FIFO clipboard queue.
+Built for Hyprland. It captures the game window directly using `grim`, extracts dialogue text with Tesseract OCR, and manages detected dialogue through a FIFO clipboard queue.
 
 ## Features
 
-- Background game window capture using `xwd`
-- Automatic window ID detection using `xdotool`
+- Direct game window capture using `grim -T`
+- Automatic game window detection using Hyprland and `hyprctl`
+- No manual window ID configuration required
 - Dialogue extraction using Tesseract OCR
 - Image preprocessing with ImageMagick
-- OCR stability checking to reduce inconsistent results
+- Automatic OCR polling every 0.3 seconds
+- OCR stability checking to reduce incomplete or inconsistent results
 - Text filtering and duplicate detection
-- FIFO clipboard queue to prevent unread dialogue from being overwritten
+- FIFO dialogue queue to prevent unread dialogue from being overwritten
 - Automatic clipboard updates when advancing the queue
+- Automatically clears the current dialogue when the queue is empty
 - Dialogue history saved to a text file
 - Desktop notifications for OCR events
 - Background worker with start/stop toggle
@@ -22,11 +25,9 @@ Built for Hyprland and XWayland. It captures dialogue directly from the game win
 
 - Linux
 - Hyprland
-- XWayland
 - Bash
-- Python 3
-- xdotool
-- xwd
+- grim
+- jq
 - ImageMagick
 - Tesseract OCR
 - wl-clipboard
@@ -38,13 +39,13 @@ Built for Hyprland and XWayland. It captures dialogue directly from the game win
 Install the required dependencies on Arch Linux or CachyOS:
 
 ```bash
-sudo pacman -S xdotool imagemagick tesseract wl-clipboard libnotify util-linux
+sudo pacman -S grim jq imagemagick tesseract wl-clipboard libnotify util-linux
 ```
 
 Clone the repository:
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/demons-root-ocr.git
+git clone https://github.com/skibidigyat223/demons-root-ocr.git
 cd demons-root-ocr
 ```
 
@@ -63,17 +64,20 @@ cp ocr-live ~/.local/bin/
 
 ## Configuration
 
-The default configuration is designed for Demons Roots:
+The default configuration is designed for Demons Roots.
+
+The script identifies the game window using its window class and title:
+
+- Window class: `demons-roots`
+- Window title: `Demons Roots v1.02`
+
+The window ID is detected automatically during capture cycles. Restarting the game does not require manually updating the window ID.
+
+The dialogue crop uses fixed coordinates:
 
 ```bash
-WINDOW_NAME="Demons Roots"
 CROP="1380x130+280+875"
 ```
-
-- `WINDOW_NAME`: Game window title used for automatic window detection.
-- `CROP`: Dialogue region captured from the game window.
-
-The window ID is searched automatically during each capture cycle, so restarting the game does not require manually updating the window ID.
 
 The crop coordinates may need adjustment depending on the game resolution and dialogue layout.
 
@@ -89,17 +93,21 @@ The script runs in the background.
 
 The first detected dialogue is copied to the clipboard immediately. Subsequent dialogues are stored in a queue until the current dialogue is advanced.
 
-Get the next dialogue:
+Advance to the next dialogue:
 
 ```bash
 ~/.local/bin/ocr-live --next
 ```
 
-This moves the next queued dialogue into the clipboard.
+When the queue contains another dialogue, it immediately replaces the current one.
+
+When the queue is empty, the current dialogue is cleared and the worker waits for new dialogue.
 
 ## Hyprland Keybindings
 
-Example configuration:
+This project uses Hyprland keybindings configured in the [End-4 Dotfiles](https://github.com/end-4/dots).
+
+Add the following bindings to your `binds.lua`:
 
 ```lua
 hl.bind("F8", hl.dsp.exec_cmd("~/.local/bin/ocr-live"))
@@ -107,7 +115,11 @@ hl.bind("DELETE", hl.dsp.exec_cmd("~/.local/bin/ocr-live --next"))
 ```
 
 - `F8`: Toggle the OCR worker.
-- `Delete`: Advance to the next queued dialogue.
+- `Delete`: Advance to the next dialogue or clear the current dialogue when the queue is empty.
+
+### Related Configuration
+
+- [End-4 Dotfiles](https://github.com/end-4/dots) — Hyprland configuration and keybinding framework used as a reference.
 
 ## Output
 
@@ -125,10 +137,11 @@ $XDG_RUNTIME_DIR/ocr-live-$UID/
 
 The runtime directory contains:
 
-- `current.txt`: Currently active clipboard dialogue.
+- `current.txt`: Currently active dialogue.
 - `queue/`: Pending dialogue queue.
 - `pid`: Background worker PID.
 - `lock`: Queue synchronization lock.
+- `worker.log`: Worker activity log.
 
 ## Reset Data
 
@@ -146,11 +159,17 @@ wl-copy --clear
 ## Limitations
 
 - Currently designed specifically for Demons Roots.
-- Requires an XWayland game window.
+- Requires Hyprland for automatic window detection.
 - Uses fixed dialogue crop coordinates.
 - Short or noisy OCR results may be filtered out.
 - OCR accuracy depends on image quality and text visibility.
 - The clipboard queue and history are stored locally.
+
+## Demo
+
+<!-- Add demo video here -->
+
+<!-- Demo GIF or screenshot can also be added here -->
 
 ## License
 
